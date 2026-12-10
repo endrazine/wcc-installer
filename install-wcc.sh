@@ -49,6 +49,12 @@ done
 # Rust: the demangler's Cargo.toml needs edition-2021 support (cargo >= 1.56).
 # Old distros ship older cargo (bullseye 1.48, buster 1.41). If cargo is
 # missing or too old, non-interactively bootstrap rustup into $HOME (no root).
+# WCC_NO_RUST=1 skips Rust entirely (for hosts that can't reach crates.io /
+# sh.rustup.rs, e.g. NAT4 boxes); wsh then links a stub demangler. The Rust
+# demangler is not needed for the SAL benchmark. WCC_NO_RUST is passed to make.
+if [ -n "${WCC_NO_RUST:-}" ]; then
+	log "WCC_NO_RUST set: skipping Rust; wsh will link a stub rust_demangle()"
+else
 rust_ok() {
 	command -v cargo >/dev/null 2>&1 || return 1
 	v=$(cargo --version 2>/dev/null | awk '{print $2}')   # e.g. 1.48.0
@@ -69,7 +75,8 @@ if ! rust_ok; then
 	fi
 	[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 fi
-rust_ok || { echo "!! no usable Rust (need cargo >= 1.56); install rustup manually and re-run"; exit 1; }
+rust_ok || { echo "!! no usable Rust (need cargo >= 1.56); install rustup, or set WCC_NO_RUST=1 to skip it"; exit 1; }
+fi
 
 # ---- 1. clean slate (only $ROOT) ----
 log "clean $ROOT"
@@ -109,8 +116,17 @@ if [ -n "$(printf '%s' "$want" | tr -d ' ')" ]; then
 	for p in $todo; do installed "$p" || dl="$dl $p"; done
 	if [ -n "$dl" ]; then
 		log "download:$dl"
-		apt-get download $dl
-		for d in *.deb; do dpkg-deb -x "$d" "$SYSROOT"; done
+		# Fetch each package on its own so one bad/missing .deb (e.g. a
+		# debian-ports stale-index 404) can't abort the whole install.
+		# libsframe/libbfd are also shipped by binutils-dev, and the wsh
+		# Makefile has a libsframe link-test fallback, so a miss here is
+		# non-fatal: warn and keep going.
+		failed=""
+		for p in $dl; do
+			apt-get download "$p" || { echo "-- skip $p (fetch failed)"; failed="$failed $p"; }
+		done
+		[ -n "$failed" ] && echo "-- warning: not fetched:$failed (continuing; binutils-dev / Makefile fallback usually cover these)"
+		for d in *.deb; do [ -e "$d" ] && dpkg-deb -x "$d" "$SYSROOT"; done
 	fi
 	# repoint dangling -dev symlinks at the system runtime libs
 	find "$SYSROOT" -xtype l 2>/dev/null | while read -r l; do
