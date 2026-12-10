@@ -46,8 +46,30 @@ log(){ printf '== %s\n' "$*"; }
 for t in gcc cc make git dpkg-deb dpkg-query apt-get apt-cache; do
 	command -v "$t" >/dev/null 2>&1 || { echo "!! missing: $t (ask the cfarm admins to install it)"; exit 1; }
 done
-command -v cargo >/dev/null 2>&1 || \
-	echo "!! cargo not found - librustdemangle may fail to build; rustup installs into \$HOME without root"
+# Rust: the demangler's Cargo.toml needs edition-2021 support (cargo >= 1.56).
+# Old distros ship older cargo (bullseye 1.48, buster 1.41). If cargo is
+# missing or too old, non-interactively bootstrap rustup into $HOME (no root).
+rust_ok() {
+	command -v cargo >/dev/null 2>&1 || return 1
+	v=$(cargo --version 2>/dev/null | awk '{print $2}')   # e.g. 1.48.0
+	maj=${v%%.*}; rest=${v#*.}; min=${rest%%.*}
+	[ "${maj:-0}" -gt 1 ] && return 0
+	[ "${maj:-0}" -eq 1 ] && [ "${min:-0}" -ge 56 ] && return 0
+	return 1
+}
+[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
+if ! rust_ok; then
+	log "cargo missing or too old (need >= 1.56); bootstrapping rustup into \$HOME"
+	if command -v curl >/dev/null 2>&1; then
+		curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+			| sh -s -- -y --profile minimal --no-modify-path || true
+	elif command -v wget >/dev/null 2>&1; then
+		wget -qO- https://sh.rustup.rs \
+			| sh -s -- -y --profile minimal --no-modify-path || true
+	fi
+	[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
+fi
+rust_ok || { echo "!! no usable Rust (need cargo >= 1.56); install rustup manually and re-run"; exit 1; }
 
 # ---- 1. clean slate (only $ROOT) ----
 log "clean $ROOT"
