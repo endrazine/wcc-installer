@@ -129,12 +129,23 @@ export LDFLAGS="-L$SYSROOT/usr/lib/$MA -Wl,-rpath,$SYSROOT/usr/lib/$MA"
 export PKG_CONFIG_PATH=$SYSROOT/usr/lib/$MA/pkgconfig
 export PKG_CONFIG_SYSROOT_DIR=$SYSROOT
 
-# ---- 4. build WCC at the pinned ref ----
-log "clone $WCC_REPO @ $WCC_REF"
-git clone "$WCC_REPO" "$SRC"
-cd "$SRC"
-git checkout --detach "$WCC_REF"
-git submodule update --init
+# ---- 4. obtain WCC source, then build ----
+# WCC_SRC: build from an existing local tree instead of cloning. For hosts
+# that cannot reach GitHub (e.g. NAT4 boxes where git-over-IPv4 is reset);
+# copy a tree over with submodules ALREADY populated. Skips clone+submodule.
+if [ -n "${WCC_SRC:-}" ]; then
+	[ -f "$WCC_SRC/src/wcc/Makefile" ] || { echo "!! WCC_SRC=$WCC_SRC is not a WCC tree"; exit 1; }
+	log "using local tree $WCC_SRC (no clone; submodules must be populated there)"
+	mkdir -p "$SRC"
+	cp -a "$WCC_SRC/." "$SRC/"
+	cd "$SRC"
+else
+	log "clone $WCC_REPO @ $WCC_REF"
+	git clone "$WCC_REPO" "$SRC"
+	cd "$SRC"
+	git checkout --detach "$WCC_REF"
+	git submodule update --init
+fi
 log "build (-j$JOBS)"
 make -j"$JOBS"
 [ -x bin/wsh ] || { echo "!! build produced no bin/wsh"; exit 1; }
@@ -162,7 +173,7 @@ for bindir in "$HOME/.local/bin" "$HOME/bin"; do
 done
 
 # ---- 7. per-host manifest ----
-COMMIT=$(git -C "$SRC" rev-parse HEAD)
+COMMIT=$(git -C "$SRC" rev-parse HEAD 2>/dev/null || echo unknown)
 ENDIAN=$(lscpu 2>/dev/null | awk -F: '/Byte Order/{gsub(/^[ \t]+/,"",$2);print $2}')
 [ -z "$ENDIAN" ] && ENDIAN=unknown
 {
