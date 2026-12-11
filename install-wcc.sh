@@ -181,7 +181,12 @@ else
 	git clone "$WCC_REPO" "$SRC"
 	cd "$SRC"
 	git checkout --detach "$WCC_REF"
-	git submodule update --init
+	# Flaky GitHub (debian-ports farm boxes): HTTP/1.1 dodges the GnuTLS -110 resets,
+	# and init ONLY the submodule the build needs. linenoise is required by wsh;
+	# openlibm is used only without a system libm (we link -lm), doc/wikidocs is
+	# docs -- cloning those over a flaky link stalls for minutes and aborts.
+	git config http.version HTTP/1.1 2>/dev/null || true
+	git submodule update --init src/wsh/linenoise
 fi
 log "build (-j$JOBS)"
 make -j"$JOBS"
