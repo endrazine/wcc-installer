@@ -35,7 +35,7 @@ WORK=$ROOT/debs
 
 # Build deps. Debian folds libbfd/libsframe into binutils-dev; Ubuntu ships
 # them separately. Unresolvable names are skipped with a note.
-DEPS="binutils-dev libbfd-dev libsframe-dev uthash-dev libelf-dev \
+DEPS="binutils-dev libbfd-dev libsframe-dev uthash-dev libzstd-dev libelf-dev \
       libcapstone-dev libreadline-dev libiberty-dev libgsl-dev"
 
 MA=$(gcc -print-multiarch 2>/dev/null || dpkg-architecture -qDEB_HOST_MULTIARCH)
