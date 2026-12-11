@@ -145,6 +145,27 @@ export LDFLAGS="-L$SYSROOT/usr/lib/$MA -Wl,-rpath,$SYSROOT/usr/lib/$MA"
 export PKG_CONFIG_PATH=$SYSROOT/usr/lib/$MA/pkgconfig
 export PKG_CONFIG_SYSROOT_DIR=$SYSROOT
 
+# ---- source fallbacks for ports arches whose apt pool is incomplete ----
+# debian-ports (loong64, …) can 404 whole packages, leaving the sysroot without
+# capstone/uthash. wcc.c needs <capstone/capstone.h>; build/fetch from source.
+MA_LIB="$SYSROOT/usr/lib/$MA"
+if ! [ -e "$SYSROOT/usr/include/capstone/capstone.h" ] && ! [ -e /usr/include/capstone/capstone.h ]; then
+	log "capstone missing from sysroot/system -- building 5.0.6 core-only from source"
+	cd "$WORK"
+	curl -fsSL https://github.com/capstone-engine/capstone/archive/refs/tags/5.0.6.tar.gz -o capstone-5.0.6.tar.gz
+	tar xf capstone-5.0.6.tar.gz
+	( cd capstone-5.0.6 && CAPSTONE_BUILD_CORE_ONLY=yes make -j"$JOBS" )
+	mkdir -p "$SYSROOT/usr/include/capstone" "$MA_LIB"
+	cp capstone-5.0.6/include/capstone/*.h "$SYSROOT/usr/include/capstone/"
+	cp capstone-5.0.6/libcapstone.a   "$MA_LIB/" 2>/dev/null || true
+	cp capstone-5.0.6/libcapstone.so* "$MA_LIB/" 2>/dev/null || true
+fi
+if ! [ -e "$SYSROOT/usr/include/uthash.h" ] && ! [ -e /usr/include/uthash.h ]; then
+	log "uthash.h missing -- fetching header"
+	mkdir -p "$SYSROOT/usr/include"
+	curl -fsSL https://raw.githubusercontent.com/troydhanson/uthash/v2.3.0/src/uthash.h -o "$SYSROOT/usr/include/uthash.h"
+fi
+
 # ---- 4. obtain WCC source, then build ----
 # WCC_SRC: build from an existing local tree instead of cloning. For hosts
 # that cannot reach GitHub (e.g. NAT4 boxes where git-over-IPv4 is reset);
