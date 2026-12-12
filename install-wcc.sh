@@ -26,26 +26,50 @@ set -eu
 WCC_REPO=${WCC_REPO:-https://github.com/endrazine/wcc.git}
 WCC_REF=${WCC_REF:-master}                         # commit or tag to build
 ROOT=${ROOT:-$HOME/wcc-env}
-JOBS=${JOBS:-$(nproc 2>/dev/null || echo 2)}
+JOBS=${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)}
 
 SYSROOT=$ROOT/sysroot
 SRC=$ROOT/wcc
 SCRIPTS=$ROOT/share/wcc/scripts
 WORK=$ROOT/debs
 
+# ---- OS dispatch: Linux uses apt/dpkg; *BSD/Solaris build deps from source ----
+OS=$(uname -s)
+# GNU make is `make` on Linux, `gmake` on *BSD/Solaris (base make cannot parse
+# the GNU Makefiles). On non-Linux default WCC_NO_RUST=1: crates.io is usually
+# unreachable there and the Rust demangler is cosmetic (not needed for SAL).
+if [ "$OS" = Linux ]; then
+	MAKE=make
+else
+	MAKE=${MAKE:-gmake}
+	[ -z "${WCC_NO_RUST:-}" ] && { WCC_NO_RUST=1; export WCC_NO_RUST; }
+fi
+
 # Build deps. Debian folds libbfd/libsframe into binutils-dev; Ubuntu ships
 # them separately. Unresolvable names are skipped with a note.
 DEPS="binutils-dev libbfd-dev libsframe-dev uthash-dev libzstd-dev libelf-dev \
       libcapstone-dev libreadline-dev libiberty-dev libgsl-dev"
 
-MA=$(gcc -print-multiarch 2>/dev/null || dpkg-architecture -qDEB_HOST_MULTIARCH)
+if [ "$OS" = Linux ]; then
+	MA=$(gcc -print-multiarch 2>/dev/null || dpkg-architecture -qDEB_HOST_MULTIARCH)
+	INCDIR=$SYSROOT/usr/include;       LIBDIR=$SYSROOT/usr/lib/$MA
+else
+	MA=""     # no Debian multiarch layout on *BSD/Solaris
+	INCDIR=$SYSROOT/usr/local/include; LIBDIR=$SYSROOT/usr/local/lib
+fi
 
 log(){ printf '== %s\n' "$*"; }
 
 # ---- 0. toolchain sanity (these need root to install; ask cfarm admins) ----
-for t in gcc cc make git dpkg-deb dpkg-query apt-get apt-cache; do
-	command -v "$t" >/dev/null 2>&1 || { echo "!! missing: $t (ask the cfarm admins to install it)"; exit 1; }
-done
+if [ "$OS" = Linux ]; then
+	for t in gcc cc make git dpkg-deb dpkg-query apt-get apt-cache; do
+		command -v "$t" >/dev/null 2>&1 || { echo "!! missing: $t (ask the cfarm admins to install it)"; exit 1; }
+	done
+else
+	for t in cc "$MAKE" git; do
+		command -v "$t" >/dev/null 2>&1 || { echo "!! missing: $t (ask the cfarm admins to install it)"; exit 1; }
+	done
+fi
 # Rust: the demangler's Cargo.toml needs edition-2021 support (cargo >= 1.56).
 # Old distros ship older cargo (bullseye 1.48, buster 1.41). If cargo is
 # missing or too old, non-interactively bootstrap rustup into $HOME (no root).
@@ -84,6 +108,7 @@ rm -rf "$ROOT"
 mkdir -p "$SYSROOT" "$WORK" "$SCRIPTS"
 
 # ---- 2. fetch dependencies without root ----
+if [ "$OS" = Linux ]; then
 installed(){ dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'ok installed'; }
 resolve(){
 	# apt-cache show exits 0 even for purely virtual names, so test for a
@@ -137,33 +162,52 @@ if [ -n "$(printf '%s' "$want" | tr -d ' ')" ]; then
 else
 	log "all dependencies already present system-wide"
 fi
+else
+	log "non-Linux ($OS): skipping apt/dpkg fetch; using base system + source fallbacks"
+fi
 
 # ---- 3. build environment (absolute rpath -> no LD_PRELOAD at runtime) ----
-export CPATH=$SYSROOT/usr/include
-export LIBRARY_PATH=$SYSROOT/usr/lib/$MA
-export LDFLAGS="-L$SYSROOT/usr/lib/$MA -Wl,-rpath,$SYSROOT/usr/lib/$MA"
-export PKG_CONFIG_PATH=$SYSROOT/usr/lib/$MA/pkgconfig
-export PKG_CONFIG_SYSROOT_DIR=$SYSROOT
+if [ "$OS" = Linux ]; then
+	export CPATH=$SYSROOT/usr/include
+	export LIBRARY_PATH=$SYSROOT/usr/lib/$MA
+	export LDFLAGS="-L$SYSROOT/usr/lib/$MA -Wl,-rpath,$SYSROOT/usr/lib/$MA"
+	export PKG_CONFIG_PATH=$SYSROOT/usr/lib/$MA/pkgconfig
+	export PKG_CONFIG_SYSROOT_DIR=$SYSROOT
+else
+	export CPATH=$INCDIR:/usr/local/include
+	export LIBRARY_PATH=$LIBDIR:/usr/local/lib
+	export LDFLAGS="-L$LIBDIR -Wl,-rpath,$LIBDIR"
+fi
 
 # ---- source fallbacks for ports arches whose apt pool is incomplete ----
 # debian-ports (loong64, …) can 404 whole packages, leaving the sysroot without
 # capstone/uthash. wcc.c needs <capstone/capstone.h>; build/fetch from source.
-MA_LIB="$SYSROOT/usr/lib/$MA"
-if ! [ -e "$SYSROOT/usr/include/capstone/capstone.h" ] && ! [ -e /usr/include/capstone/capstone.h ]; then
+MA_LIB="$LIBDIR"
+if ! [ -e "$INCDIR/capstone/capstone.h" ] && ! [ -e /usr/include/capstone/capstone.h ] && ! [ -e /usr/local/include/capstone/capstone.h ]; then
 	log "capstone missing from sysroot/system -- building 5.0.6 core-only from source"
 	cd "$WORK"
-	curl -fsSL https://github.com/capstone-engine/capstone/archive/refs/tags/5.0.6.tar.gz -o capstone-5.0.6.tar.gz
-	tar xf capstone-5.0.6.tar.gz
-	( cd capstone-5.0.6 && CAPSTONE_BUILD_CORE_ONLY=yes make -j"$JOBS" )
-	mkdir -p "$SYSROOT/usr/include/capstone" "$MA_LIB"
-	cp capstone-5.0.6/include/capstone/*.h "$SYSROOT/usr/include/capstone/"
-	cp capstone-5.0.6/libcapstone.a   "$MA_LIB/" 2>/dev/null || true
-	cp capstone-5.0.6/libcapstone.so* "$MA_LIB/" 2>/dev/null || true
+	# WCC_CAPSTONE_SRC: pre-staged source dir or .tar.gz, for hosts with flaky
+	# GitHub (e.g. cfarm boxes whose git/https gets reset). Else fetch the tag.
+	if [ -n "${WCC_CAPSTONE_SRC:-}" ]; then
+		case $WCC_CAPSTONE_SRC in
+			*.tar.gz|*.tgz) tar xf "$WCC_CAPSTONE_SRC" ;;
+			*)              cp -a "$WCC_CAPSTONE_SRC" ./capstone-src ;;
+		esac
+	else
+		curl -fsSL https://github.com/capstone-engine/capstone/archive/refs/tags/5.0.6.tar.gz -o capstone-5.0.6.tar.gz
+		tar xf capstone-5.0.6.tar.gz
+	fi
+	capdir=$(find . -maxdepth 1 -type d -name "capstone*" | head -1)
+	( cd "$capdir" && CAPSTONE_BUILD_CORE_ONLY=yes $MAKE -j"$JOBS" )
+	mkdir -p "$INCDIR/capstone" "$MA_LIB"
+	cp "$capdir"/include/capstone/*.h "$INCDIR/capstone/"
+	cp "$capdir"/libcapstone.a   "$MA_LIB/" 2>/dev/null || true
+	cp "$capdir"/libcapstone.so* "$MA_LIB/" 2>/dev/null || true
 fi
-if ! [ -e "$SYSROOT/usr/include/uthash.h" ] && ! [ -e /usr/include/uthash.h ]; then
+if ! [ -e "$INCDIR/uthash.h" ] && ! [ -e /usr/include/uthash.h ] && ! [ -e /usr/local/include/uthash.h ]; then
 	log "uthash.h missing -- fetching header"
-	mkdir -p "$SYSROOT/usr/include"
-	curl -fsSL https://raw.githubusercontent.com/troydhanson/uthash/v2.3.0/src/uthash.h -o "$SYSROOT/usr/include/uthash.h"
+	mkdir -p "$INCDIR"
+	curl -fsSL https://raw.githubusercontent.com/troydhanson/uthash/v2.3.0/src/uthash.h -o "$INCDIR/uthash.h"
 fi
 
 # ---- 4. obtain WCC source, then build ----
@@ -189,8 +233,21 @@ else
 	git submodule update --init src/wsh/linenoise
 fi
 log "build (-j$JOBS)"
-make -j"$JOBS"
-[ -x bin/wsh ] || { echo "!! build produced no bin/wsh"; exit 1; }
+if [ "$OS" = Linux ]; then
+	make -j"$JOBS"
+	[ -x bin/wsh ] || { echo "!! build produced no bin/wsh"; exit 1; }
+else
+	# *BSD/Solaris: build the SAL oracle (wsh) + its wld.o dependency directly
+	# with GNU make. Other WCC tools (wcc, standalone wld) are libbfd/libiberty-
+	# heavy and not yet ported; wsh is what the SAL benchmark needs. Pre-build
+	# liblua.a with $MAKE so wsh's nested `make liblua.a` finds it up to date
+	# (its recursion uses literal `make`, i.e. base make off-Linux).
+	( cd src/wsh/lua/src && $MAKE liblua.a CFLAGS="-fpie -fPIC" CC="${CC:-cc}" )
+	( cd src/wld && $MAKE CC="${CC:-cc}" )
+	( cd src/wsh && $MAKE WCC_NO_RUST=1 CC="${CC:-cc}" )
+	[ -x src/wsh/wsh ] || { echo "!! build produced no src/wsh/wsh"; exit 1; }
+	mkdir -p bin && cp src/wsh/wsh bin/wsh
+fi
 
 # ---- 5. stage scripts ----
 cp -r "$SRC/src/wsh/scripts/." "$SCRIPTS"
@@ -199,7 +256,7 @@ cp -r "$SRC/src/wsh/scripts/." "$SCRIPTS"
 cat > "$ROOT/wsh" <<EOF
 #!/bin/sh
 # generated by install-wcc.sh
-export LD_LIBRARY_PATH="$SYSROOT/usr/lib/$MA\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$LIBDIR\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
 exec "$SRC/bin/wsh" -S "$SCRIPTS" "\$@"
 EOF
 chmod +x "$ROOT/wsh"
@@ -225,7 +282,7 @@ ENDIAN=$(lscpu 2>/dev/null | awk -F: '/Byte Order/{gsub(/^[ \t]+/,"",$2);print $
 	echo "kernel:    $(uname -r)"
 	echo "pagesize:  $(getconf PAGESIZE 2>/dev/null || echo '?')"
 	echo "multiarch: $MA"
-	echo "gcc:       $(gcc -dumpfullversion 2>/dev/null || gcc -dumpversion)"
+	echo "cc:        $(${CC:-cc} -dumpversion 2>/dev/null || ${CC:-cc} --version 2>/dev/null | head -1)"
 	echo "libc:      $(ldd --version 2>&1 | head -1)"
 	echo "wcc_ref:   $WCC_REF"
 	echo "commit:    $COMMIT"
