@@ -191,13 +191,14 @@ if ! [ -e "$INCDIR/capstone/capstone.h" ] && ! [ -e /usr/include/capstone/capsto
 	if [ -n "${WCC_CAPSTONE_SRC:-}" ]; then
 		case $WCC_CAPSTONE_SRC in
 			*.tar.gz|*.tgz) tar xf "$WCC_CAPSTONE_SRC" ;;
-			*)              cp -a "$WCC_CAPSTONE_SRC" ./capstone-src ;;
+			*)              cp -R "$WCC_CAPSTONE_SRC" ./capstone-src ;;
 		esac
 	else
 		curl -fsSL https://github.com/capstone-engine/capstone/archive/refs/tags/5.0.6.tar.gz -o capstone-5.0.6.tar.gz
 		tar xf capstone-5.0.6.tar.gz
 	fi
-	capdir=$(find . -maxdepth 1 -type d -name "capstone*" | head -1)
+	# SysV find (Solaris) has no -maxdepth; use a portable glob instead.
+	capdir=$(ls -d capstone*/ 2>/dev/null | head -n 1 | sed 's,/*$,,')
 	( cd "$capdir" && CAPSTONE_BUILD_CORE_ONLY=yes $MAKE -j"$JOBS" )
 	mkdir -p "$INCDIR/capstone" "$MA_LIB"
 	cp "$capdir"/include/capstone/*.h "$INCDIR/capstone/"
@@ -218,7 +219,9 @@ if [ -n "${WCC_SRC:-}" ]; then
 	[ -f "$WCC_SRC/src/wcc/Makefile" ] || { echo "!! WCC_SRC=$WCC_SRC is not a WCC tree"; exit 1; }
 	log "using local tree $WCC_SRC (no clone; submodules must be populated there)"
 	mkdir -p "$SRC"
-	cp -a "$WCC_SRC/." "$SRC/"
+	# cp -a is GNU-only (Solaris cp lacks it); tar-pipe is portable and keeps
+	# symlinks, dotfiles and .git.
+	( cd "$WCC_SRC" && tar cf - . ) | ( cd "$SRC" && tar xf - )
 	cd "$SRC"
 else
 	log "clone $WCC_REPO @ $WCC_REF"
