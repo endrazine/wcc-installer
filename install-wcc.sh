@@ -66,7 +66,7 @@ if [ "$OS" = Linux ]; then
 		command -v "$t" >/dev/null 2>&1 || { echo "!! missing: $t (ask the cfarm admins to install it)"; exit 1; }
 	done
 else
-	for t in cc "$MAKE" git; do
+	for t in "${CC:-cc}" "$MAKE" git; do
 		command -v "$t" >/dev/null 2>&1 || { echo "!! missing: $t (ask the cfarm admins to install it)"; exit 1; }
 	done
 fi
