@@ -35,6 +35,17 @@ WORK=$ROOT/debs
 
 # ---- OS dispatch: Linux uses apt/dpkg; *BSD/Solaris build deps from source ----
 OS=$(uname -s)
+
+# Alpine / musl Linux: uname is Linux, but there is no apt/dpkg and the libc
+# is musl (wsh then takes its non-glibc symbol-scan path). Fetch deps from
+# source like the *BSD/Solaris branch and build wsh only; GNU make stays `make`.
+LIBC=glibc
+if [ "$OS" = Linux ] && { [ -f /etc/alpine-release ] || \
+   "${CC:-cc}" -dumpmachine 2>/dev/null | grep -q musl; }; then
+	LIBC=musl
+fi
+# APT path (Debian apt/dpkg tooling) = glibc Linux only.
+if [ "$OS" = Linux ] && [ "$LIBC" = glibc ]; then APT=1; else APT=""; fi
 # GNU make is `make` on Linux, `gmake` on *BSD/Solaris (base make cannot parse
 # the GNU Makefiles). On non-Linux default WCC_NO_RUST=1: crates.io is usually
 # unreachable there and the Rust demangler is cosmetic (not needed for SAL).
@@ -44,13 +55,15 @@ else
 	MAKE=${MAKE:-gmake}
 	[ -z "${WCC_NO_RUST:-}" ] && { WCC_NO_RUST=1; export WCC_NO_RUST; }
 fi
+# musl: default WCC_NO_RUST on as well (Rust demangler is cosmetic; avoids crates.io).
+[ "$LIBC" = musl ] && [ -z "${WCC_NO_RUST:-}" ] && { WCC_NO_RUST=1; export WCC_NO_RUST; }
 
 # Build deps. Debian folds libbfd/libsframe into binutils-dev; Ubuntu ships
 # them separately. Unresolvable names are skipped with a note.
 DEPS="binutils-dev libbfd-dev libsframe-dev uthash-dev libzstd-dev libelf-dev \
       libcapstone-dev libreadline-dev libiberty-dev libgsl-dev"
 
-if [ "$OS" = Linux ]; then
+if [ -n "$APT" ]; then
 	MA=$(gcc -print-multiarch 2>/dev/null || dpkg-architecture -qDEB_HOST_MULTIARCH)
 	INCDIR=$SYSROOT/usr/include;       LIBDIR=$SYSROOT/usr/lib/$MA
 else
@@ -61,7 +74,7 @@ fi
 log(){ printf '== %s\n' "$*"; }
 
 # ---- 0. toolchain sanity (these need root to install; ask cfarm admins) ----
-if [ "$OS" = Linux ]; then
+if [ -n "$APT" ]; then
 	for t in gcc cc make git dpkg-deb dpkg-query apt-get apt-cache; do
 		command -v "$t" >/dev/null 2>&1 || { echo "!! missing: $t (ask the cfarm admins to install it)"; exit 1; }
 	done
@@ -108,7 +121,7 @@ rm -rf "$ROOT"
 mkdir -p "$SYSROOT" "$WORK" "$SCRIPTS"
 
 # ---- 2. fetch dependencies without root ----
-if [ "$OS" = Linux ]; then
+if [ -n "$APT" ]; then
 installed(){ dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'ok installed'; }
 resolve(){
 	# apt-cache show exits 0 even for purely virtual names, so test for a
@@ -163,11 +176,11 @@ else
 	log "all dependencies already present system-wide"
 fi
 else
-	log "non-Linux ($OS): skipping apt/dpkg fetch; using base system + source fallbacks"
+	log "no apt/dpkg ($OS/$LIBC): skipping fetch; using base system + source fallbacks"
 fi
 
 # ---- 3. build environment (absolute rpath -> no LD_PRELOAD at runtime) ----
-if [ "$OS" = Linux ]; then
+if [ -n "$APT" ]; then
 	export CPATH=$SYSROOT/usr/include
 	export LIBRARY_PATH=$SYSROOT/usr/lib/$MA
 	export LDFLAGS="-L$SYSROOT/usr/lib/$MA -Wl,-rpath,$SYSROOT/usr/lib/$MA"
@@ -236,7 +249,7 @@ else
 	git submodule update --init src/wsh/linenoise
 fi
 log "build (-j$JOBS)"
-if [ "$OS" = Linux ]; then
+if [ -n "$APT" ]; then
 	make -j"$JOBS"
 	[ -x bin/wsh ] || { echo "!! build produced no bin/wsh"; exit 1; }
 else
