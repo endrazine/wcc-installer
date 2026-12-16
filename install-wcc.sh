@@ -259,7 +259,13 @@ else
 	# liblua.a with $MAKE so wsh's nested `make liblua.a` finds it up to date
 	# (its recursion uses literal `make`, i.e. base make off-Linux).
 	( cd src/wsh/lua/src && $MAKE liblua.a CFLAGS="-fpie -fPIC" CC="${CC:-cc}" )
-	( cd src/wld && $MAKE CC="${CC:-cc}" )
+	# wsh needs src/wld/wld.o only. The src/wld default target also links the
+	# standalone wld binary against libbfd/libiberty (binutils internals) -- fine
+	# where those exist (the *BSD/Solaris hosts, which build the full binary as
+	# before), but absent on musl/Alpine and unused by the SAL oracle. So run the
+	# build as-is, tolerate a missing-libbfd link failure, and require only wld.o.
+	( cd src/wld && $MAKE CC="${CC:-cc}" ) || true
+	[ -f src/wld/wld.o ] || ( cd src/wld && $MAKE wld.o CC="${CC:-cc}" )
 	( cd src/wsh && $MAKE WCC_NO_RUST=1 CC="${CC:-cc}" )
 	[ -x src/wsh/wsh ] || { echo "!! build produced no src/wsh/wsh"; exit 1; }
 	mkdir -p bin && cp src/wsh/wsh bin/wsh
